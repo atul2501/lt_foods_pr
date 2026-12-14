@@ -74,6 +74,9 @@ def _check_date_field(value: str, source_text_normalized: str) -> tuple[bool, st
         parsed.strftime("%Y-%m-%d"), parsed.strftime("%d/%m/%Y"), parsed.strftime("%d-%m-%Y"),
         parsed.strftime("%d.%m.%Y"), parsed.strftime("%m/%d/%Y"),
         parsed.strftime("%d %b %Y"), parsed.strftime("%d %B %Y"),
+        # two-digit years as printed by e.g. DHL ("06-07-26")
+        parsed.strftime("%d-%m-%y"), parsed.strftime("%d/%m/%y"), parsed.strftime("%d.%m.%y"),
+        parsed.strftime("%d %b %y"),
     }
     for candidate in candidates:
         if candidate.lower() in source_text_normalized:

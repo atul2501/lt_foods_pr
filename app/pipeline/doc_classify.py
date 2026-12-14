@@ -17,9 +17,10 @@ logger = get_logger(__name__)
 # nothing; "inv[o0][i1l]ce" tolerates OCR misreads (INVOlCE, INV0ICE).
 _TITLE_RE = re.compile(
     r"^(?:(?:tax|commercial|comm|coml|com'l|sales|export|gst|vat|final|original|proforma|pro\s*-?\s*forma"
-    r"|customs|retail|service|import|freight|shipping|demurrage|detention)[\s.]*)*"
+    r"|customs|retail|service|import|inbound|outbound|freight|shipping|demurrage|detention)[\s.]*)*"
     r"(?:inv[o0][i1l]ce|credit\s*note|debit\s*note)"
-    r"(?:\s*[-/(]?\s*(?:original|duplicate|triplicate|copy|for\s+[a-z ]+)?\s*\)?)?$",
+    # "INBOUND INVOICE SUMMARY" (DHL), "Invoice (Direct Debit)" (Medicash)
+    r"(?:\s*[-/(]?\s*(?:original|duplicate|triplicate|copy|summary|direct\s+debit|for\s+[a-z ]+)?\s*\)?)?$",
     re.IGNORECASE,
 )
 _TITLE_MAX_CHARS = 40

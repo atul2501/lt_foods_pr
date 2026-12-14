@@ -183,6 +183,9 @@ def test_pre_alert_email_end_to_end(captured):
     ("FREIGHT INVOICE", True),
     ("DEMURRAGE INVOICE", True),       # Maersk
     ("DETENTION INVOICE", True),       # Maersk
+    ("INBOUND INVOICE SUMMARY", True),  # DHL Express
+    ("Inbound Invoice", True),          # DHL Express, page 2
+    ("Invoice (Direct Debit)", True),   # Medicash
     ("Involce No. & Date", False),
     ("INVOICE NO.", False),
     ("INVOICE VALUE", False),

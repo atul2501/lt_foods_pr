@@ -175,3 +175,13 @@ def test_ungrounded_so_number_is_reported():
         {**LLM_OUTPUT, "invoice_header": {**LLM_OUTPUT["invoice_header"], "SO_number": "4000231178"}})
     result = next(r for r in ground_extraction(extraction, SOURCE_TEXT) if r.field_path == "invoice_header.SO_number")
     assert not result.grounded
+
+
+@pytest.mark.parametrize("value, text, expected", [
+    ("2026-07-06", "Invoice Date: 06-07-26", True),    # DHL prints two-digit years
+    ("2026-07-06", "Invoice Date: 06/07/2026", True),
+    ("2026-07-06", "Invoice Date: 07-08-26", False),
+])
+def test_date_grounding_two_digit_year(value, text, expected):
+    from app.pipeline.grounding import _check_date_field
+    assert _check_date_field(value, text.lower())[0] is expected
