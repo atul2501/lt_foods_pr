@@ -264,6 +264,122 @@
         },
         "invoice_period_to": {
           "$ref": "#/$defs/date"
+        },
+        "vendor_gstin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "buyer_gstin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ship_to_gstin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vendor_state_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{2}$"
+        },
+        "buyer_state_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{2}$"
+        },
+        "place_of_supply": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9]{2}$"
+        },
+        "place_of_supply_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gst_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "INTRA",
+            "INTER",
+            null
+          ]
+        },
+        "reverse_charge": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cgst_amount": {
+          "$ref": "#/$defs/amount"
+        },
+        "sgst_amount": {
+          "$ref": "#/$defs/amount"
+        },
+        "igst_amount": {
+          "$ref": "#/$defs/amount"
+        },
+        "cess_amount": {
+          "$ref": "#/$defs/amount"
+        },
+        "tcs_amount": {
+          "$ref": "#/$defs/amount"
+        },
+        "round_off": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "irn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ack_no": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ack_date": {
+          "$ref": "#/$defs/date"
+        },
+        "qr_payload": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "einvoice_applicable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "vendor_ifsc": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -354,6 +470,39 @@
           },
           "profit_center": {
             "type": "null"
+          },
+          "hsn_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gst_rate": {
+            "$ref": "#/$defs/pct"
+          },
+          "cgst_rate": {
+            "$ref": "#/$defs/pct"
+          },
+          "cgst_amount": {
+            "$ref": "#/$defs/amount"
+          },
+          "sgst_rate": {
+            "$ref": "#/$defs/pct"
+          },
+          "sgst_amount": {
+            "$ref": "#/$defs/amount"
+          },
+          "igst_rate": {
+            "$ref": "#/$defs/pct"
+          },
+          "igst_amount": {
+            "$ref": "#/$defs/amount"
+          },
+          "cess_rate": {
+            "$ref": "#/$defs/pct"
+          },
+          "cess_amount": {
+            "$ref": "#/$defs/amount"
           }
         }
       }
@@ -405,6 +554,7 @@
               "CESS",
               "SALES_TAX",
               "WHT",
+              "REVERSE_CHARGE",
               "OTHER"
             ]
           },
@@ -416,6 +566,12 @@
           },
           "taxable_amount": {
             "$ref": "#/$defs/amount"
+          },
+          "hsn_code": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

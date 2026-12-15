@@ -27,6 +27,12 @@ REFERENCE_SO_RE = re.compile(r"(?<!\d)40\d{6,}(?!\d)")
 
 # Column headers of a table in the body - "PO No.", "Purchase Order", "Booking/BL number", "B/L No".
 _PO_HEADER_RE = re.compile(r"\bp\.?\s?o\b|purch\w*\s+order", re.IGNORECASE)
+# The same label in running text: "PO No", "PO:", "P.O. 4500", "PO" alone in its cell. Not "PO Box
+# 12" or "P.O. Dahej" (a post office in an Indian address).
+_PO_LABEL_RE = re.compile(
+    r"\bp\.?\s?o\b\.?(?!\s*box\b)"
+    r"(?=\s*(?:$|[#:/(\-\d]|(?:no|nr|num|number|ref|reference|date|line|item)\b)|[ \t]*\n|[ \t]{2,})"
+    r"|purch\w*\s+order", re.IGNORECASE)
 _BL_HEADER_RE = re.compile(r"\bb\s?/\s?l\b|\bbl\b|\bbol\b|bill\s+of\s+lading", re.IGNORECASE)
 _HEADER_MAX_CHARS = 40
 _CELL_VALUE_RE = re.compile(_VALUE, re.IGNORECASE)
@@ -117,7 +123,7 @@ def find_labelled_po(text: str | None) -> str | None:
 
 def has_po_label(text: str | None) -> bool:
     """Does the text print a PO / P.O. / Purchase Order label (the value may sit elsewhere)?"""
-    return bool(_PO_HEADER_RE.search(text or ""))
+    return bool(_PO_LABEL_RE.search(text or ""))
 
 
 def has_bl_label(text: str | None) -> bool:

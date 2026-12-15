@@ -25,8 +25,13 @@ _TITLE_RE = re.compile(
 )
 _TITLE_MAX_CHARS = 40
 # A credit / debit note prints its number on the title line: "CREDIT NOTE NO.: 2409341997".
+# So do some Indian invoices: "Tax Invoice No: 2718..." (Reliance) without any other title.
 # Not done for "Invoice No:", which packing lists and BLs print too.
-_NOTE_NO_RE = re.compile(r"^(?:credit|debit)\s*note\s*(?:no\b|number\b|#)", re.IGNORECASE)
+_NOTE_NO_RE = re.compile(r"^(?:(?:credit|debit)\s*note|tax\s*invoice)\s*(?:no\b|number\b|#)", re.IGNORECASE)
+# "Tax Invoice/Bill of Supply/Cash Memo" (Amazon India); a bill of supply is the Indian invoice
+# for GST-exempt goods.
+_BILL_OF_SUPPLY_RE = re.compile(
+    r"^(?:tax\s*invoice\s*/\s*)?bill\s*of\s*supply(?:\s*/\s*cash\s*memo)?$", re.IGNORECASE)
 # Letter-spaced titles: "C R E D I T   N O T E", "I N V O I C E" -> "CREDIT   NOTE", "INVOICE".
 _SPACED_WORD_RE = re.compile(r"(?<![A-Za-z])(?:[A-Za-z] ){2,}[A-Za-z](?![A-Za-z])")
 # Non-invoice documents that print "Commercial invoice" as a field value (CHED: "Type:
@@ -48,7 +53,7 @@ def _is_title_line(text: str) -> bool:
     line = re.sub(r"\s+", " ", text).strip(" \t:-*_=|.")
     if _NOTE_NO_RE.match(line):
         return True
-    return len(line) <= _TITLE_MAX_CHARS and bool(_TITLE_RE.match(line))
+    return len(line) <= _TITLE_MAX_CHARS and bool(_TITLE_RE.match(line) or _BILL_OF_SUPPLY_RE.match(line))
 
 
 def _is_invoice_page(lines: list[str]) -> bool:

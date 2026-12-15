@@ -48,6 +48,13 @@ class InvoiceHeaderOut(InvoiceHeader):
     invoice_date: Optional[str] = None      # null when not printed / unreadable (contract allows it)
     vendor_tax_id: Optional[str] = None     # may be missing on old stored results
     document_type: str = "INVOICE"
+    # India GST, worked out in to_response.py (never asked from the LLM):
+    vendor_state_code: Optional[str] = None         # first two digits of the GSTIN
+    buyer_state_code: Optional[str] = None
+    place_of_supply_name: Optional[str] = None
+    gst_type: Optional[str] = None                  # INTRA | INTER; null = SAP derives it
+    qr_payload: Optional[str] = None                # full signed text of the e-invoice QR code
+    einvoice_applicable: Optional[bool] = None      # true when the invoice carries an IRN / QR
 
 
 class LineItemOut(LineItem):

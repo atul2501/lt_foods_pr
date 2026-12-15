@@ -9,9 +9,11 @@ from app.core.exceptions import NoUsableTextError, OcrTimeoutError
 from app.logging_conf import get_logger
 from app.pipeline.business_rules import run_business_rules
 from app.pipeline.grounding import ground_extraction
+from app.pipeline.india import correct_extraction, gstin_blocks, is_india_document, layout_hints
 from app.pipeline.llm_structurer import PROMPT_VERSION, structure_invoice
 from app.pipeline.normalize import normalize_document
 from app.pipeline.ocr import get_ocr_engine
+from app.pipeline.qr import read_einvoice_qr
 from app.pipeline.status import assign_status
 from app.pipeline.text_extract import ExtractedLine, extract_digital_page_text, render_page_image
 from app.pipeline.triage import triage_pdf
@@ -170,6 +172,12 @@ def run_pipeline(
         duration_ms=_ms_since(stage_started),
     )
 
+    # --- Stage 3b: the signed e-invoice QR code, Indian documents only ---
+    india = is_india_document(normalized.source_text)
+    einvoice_qr = None
+    if india:
+        einvoice_qr = read_einvoice_qr(pdf_bytes, [p.page_number for p in pages], log=log)
+
     # --- Stage 4: LLM structuring (Ollama) ---
     stage_started = time.monotonic()
     log.info(
@@ -178,7 +186,11 @@ def run_pipeline(
         prompt_chars=len(normalized.source_text),
         email_context_chars=len(email_context or ""),
     )
-    extraction = structure_invoice(normalized.source_text, email_context=email_context, log=log)
+    extraction = structure_invoice(
+        normalized.source_text, email_context=email_context,
+        layout_hints=layout_hints(normalized.lines) if india else "", log=log)
+    if india:
+        correct_extraction(extraction, normalized.source_text)
     log.info(
         "llm_structuring_complete",
         model=settings.ollama_model,
@@ -200,7 +212,7 @@ def run_pipeline(
 
     # --- Stage 6: business rules ---
     stage_started = time.monotonic()
-    rule_violations = run_business_rules(extraction)
+    rule_violations = run_business_rules(extraction, einvoice_qr, gstin_blocks(normalized.lines) if india else [])
     log.info(
         "business_rules_complete",
         violations=len(rule_violations),
@@ -234,6 +246,7 @@ def run_pipeline(
         "prompt_version": PROMPT_VERSION,
         "extraction_source": normalized.extraction_source,
         "source_text": normalized.source_text,   # to_response reads PO / BL labels from it
+        "einvoice_qr": einvoice_qr,
         "source_text_hash": source_text_hash,
         "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
         "sap_reference": sap_reference,

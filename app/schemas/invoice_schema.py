@@ -5,12 +5,28 @@ Every key the contract lists must be present in the output - a value that is not
 document is null (mandatory text fields may be "" from the LLM; the business rules flag
 them). SAP owns gl_account / cost_center / profit_center, they are always null here.
 """
-from typing import Optional
-from pydantic import BaseModel, Field
+from typing import Annotated, Optional
+from pydantic import BaseModel, BeforeValidator, Field
 
 DOCUMENT_TYPES = ("INVOICE", "CREDIT_NOTE", "DEBIT_NOTE", "DELIVERY_NOTE", "TIMESHEET", "PROFORMA", "STATEMENT", "OTHER")
 DOCUMENT_DIRECTIONS = ("VENDOR_TO_CUSTOMER", "CUSTOMER_TO_VENDOR")
-TAX_TYPES = ("VAT", "GST", "CGST", "SGST", "IGST", "UTGST", "CESS", "SALES_TAX", "WHT", "OTHER")
+TAX_TYPES = ("VAT", "GST", "CGST", "SGST", "IGST", "UTGST", "CESS", "SALES_TAX", "WHT", "REVERSE_CHARGE", "OTHER")
+
+
+def _number_as_text(value: object) -> object:
+    # The LLM sometimes writes a code as a JSON number (hsn_code: 39012000).
+    return str(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
+
+
+def _yes_no(value: object) -> object:
+    # "Whether tax is payable under reverse charge - No"; any other text means "not stated".
+    if isinstance(value, str):
+        return {"yes": True, "y": True, "true": True, "no": False, "n": False, "false": False}.get(value.strip().lower())
+    return value
+
+
+Code = Annotated[Optional[str], BeforeValidator(_number_as_text)]
+YesNo = Annotated[Optional[bool], BeforeValidator(_yes_no)]
 
 
 class InvoiceHeader(BaseModel):
@@ -44,6 +60,23 @@ class InvoiceHeader(BaseModel):
     document_direction: Optional[str] = None  # one of DOCUMENT_DIRECTIONS
     invoice_period_from: Optional[str] = None
     invoice_period_to: Optional[str] = None
+    # India GST (null on every other invoice). The LLM is only asked for these on Indian
+    # documents - see app/pipeline/india.py; the derived ones are in envelope.InvoiceHeaderOut.
+    vendor_gstin: Code = None
+    buyer_gstin: Code = None
+    ship_to_gstin: Code = None
+    place_of_supply: Code = None            # LLM: as printed; API: 2-digit GST state code
+    reverse_charge: YesNo = None
+    cgst_amount: Optional[float] = None
+    sgst_amount: Optional[float] = None     # SGST or UTGST
+    igst_amount: Optional[float] = None
+    cess_amount: Optional[float] = None
+    tcs_amount: Optional[float] = None      # on top of tax_amount, part of total_amount
+    round_off: Optional[float] = None       # signed: the only amount that may be negative
+    irn: Code = None                        # e-invoice reference number, 64 hex characters
+    ack_no: Code = None
+    ack_date: Optional[str] = None
+    vendor_ifsc: Code = None
 
 
 class LineItem(BaseModel):
@@ -61,6 +94,17 @@ class LineItem(BaseModel):
     gl_account: Optional[str] = None        # always null - SAP decides
     cost_center: Optional[str] = None       # always null - SAP decides
     profit_center: Optional[str] = None     # always null - SAP decides
+    # India GST
+    hsn_code: Code = None                   # HSN / SAC
+    gst_rate: Optional[float] = None        # CGST + SGST, or IGST
+    cgst_rate: Optional[float] = None
+    cgst_amount: Optional[float] = None
+    sgst_rate: Optional[float] = None
+    sgst_amount: Optional[float] = None
+    igst_rate: Optional[float] = None
+    igst_amount: Optional[float] = None
+    cess_rate: Optional[float] = None
+    cess_amount: Optional[float] = None
 
 
 class AdditionalField(BaseModel):
@@ -73,6 +117,7 @@ class TaxDetail(BaseModel):
     tax_rate: Optional[float] = None
     tax_amount: Optional[float] = None
     taxable_amount: Optional[float] = None
+    hsn_code: Code = None                   # India HSN / SAC of this tax line
 
 
 class PurchaseOrderItem(BaseModel):

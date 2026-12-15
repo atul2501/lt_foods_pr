@@ -4,11 +4,18 @@ from datetime import datetime
 from rapidfuzz import fuzz
 from app.config import settings
 from app.core.constants import INFERRED_FIELDS, SAP_MANAGED_LINE_FIELDS
+from app.pipeline.india import GST_KINDS, compact
 from app.schemas.invoice_schema import InvoiceExtraction
 
 NUMERIC_FIELDS = {"subtotal", "tax_amount", "tax_percent", "total_amount", "quantity", "unit_price", "amount",
-                  "tax_rate", "taxable_amount"}
-DATE_FIELDS = {"invoice_date", "due_date", "invoice_period_from", "invoice_period_to"}
+                  "tax_rate", "taxable_amount",
+                  # India GST
+                  "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "tcs_amount", "round_off",
+                  "gst_rate", "cgst_rate", "sgst_rate", "igst_rate", "cess_rate"}
+DATE_FIELDS = {"invoice_date", "due_date", "invoice_period_from", "invoice_period_to", "ack_date"}
+# Codes that must be on the document character by character - no fuzzy match (one wrong
+# character is another company) - but whose printed / OCR'd spacing doesn't matter.
+CODE_FIELDS = {"vendor_gstin", "buyer_gstin", "ship_to_gstin", "hsn_code", "ack_no", "vendor_ifsc"}
 # Line-item / PO-item fields that are references to other parts of the same output, not text
 # that must appear verbatim on the document.
 _STRUCTURAL_FIELDS = {"invoice_line_no", "unit"}
@@ -28,7 +35,7 @@ class FieldGroundingResult:
     field_path: str
     value: object
     grounded: bool
-    match_type: str  # "exact" | "fuzzy" | "numeric" | "date" | "inferred" | "skipped" | "ungrounded" | "unexpected_sap_field"
+    match_type: str  # "exact" | "fuzzy" | "numeric" | "date" | "derived" | "inferred" | "skipped" | "ungrounded" | "unexpected_sap_field"
     score: float
 
 
@@ -105,10 +112,58 @@ def _ground_field(
         return True, "inferred", 0.0
     if field_name in NUMERIC_FIELDS:
         grounded = _check_numeric_field(float(value), number_candidates)  # type: ignore[arg-type]
+        if not grounded and field_name == "round_off":      # printed "(-) 0.40" / "0.40-"
+            grounded = _check_numeric_field(abs(float(value)), number_candidates)  # type: ignore[arg-type]
         return grounded, "numeric", 100.0 if grounded else 0.0
     if field_name in DATE_FIELDS:
         return _check_date_field(str(value), source_text_normalized)
+    if field_name in CODE_FIELDS:
+        found = compact(str(value)).lower() in compact(source_text_normalized)
+        return found, "exact" if found else "ungrounded", 100.0 if found else 0.0
     return _check_text_field(str(value), source_text_normalized)
+
+
+def _accept_gst_sums(extraction: InvoiceExtraction, results: list[FieldGroundingResult]) -> None:
+    """Indian invoices print CGST 9% + SGST 9% but often neither the 18% nor the total tax. Such a
+    value counts as grounded ("derived") when it is the sum of parts that are on the document;
+    so does the 0 tax of a reverse-charge invoice, where no tax is printed at all."""
+    by_path = {r.field_path: r for r in results}
+
+    def verified(path: str, value: float | None) -> float:
+        result = by_path.get(path)
+        return value if value and result is not None and result.grounded else 0.0
+
+    def accept(path: str, *sums: float) -> None:
+        result = by_path.get(path)
+        if result is None or result.grounded:
+            return
+        value = float(result.value)  # type: ignore[arg-type]
+        if any(total and abs(total - value) <= 0.02 for total in sums) or (value == 0 and header.reverse_charge):
+            result.grounded, result.match_type, result.score = True, "derived", 100.0
+
+    header = extraction.invoice_header
+    header_tax = sum(verified(f"invoice_header.{k}_amount", getattr(header, f"{k}_amount")) for k in GST_KINDS)
+    # One combined rate only: with several GST rates on the invoice there is no single one.
+    rates: dict[str, set[float]] = {}
+    for idx, tax in enumerate(extraction.tax_details):
+        if tax.tax_type.strip().upper() in ("CGST", "SGST", "UTGST", "IGST"):
+            rates.setdefault(tax.tax_type.strip().upper(), set()).add(verified(f"tax_details[{idx}].tax_rate", tax.tax_rate))
+    header_rate = sum(min(r) for r in rates.values()) if rates and all(len(r) == 1 for r in rates.values()) else 0.0
+
+    accept("invoice_header.tax_amount", header_tax)
+    accept("invoice_header.tax_percent", header_rate)
+    for idx, tax in enumerate(extraction.tax_details):
+        if tax.tax_type.strip().upper() == "REVERSE_CHARGE":
+            accept(f"tax_details[{idx}].tax_rate")
+            accept(f"tax_details[{idx}].tax_amount")
+    only_line = len(extraction.line_items) == 1
+    for idx, item in enumerate(extraction.line_items):
+        path = f"line_items[{idx}]."
+        line_rate = sum(verified(f"{path}{k}_rate", getattr(item, f"{k}_rate")) for k in ("cgst", "sgst", "igst"))
+        line_tax = sum(verified(f"{path}{k}_amount", getattr(item, f"{k}_amount")) for k in GST_KINDS)
+        for name in ("gst_rate", "tax_percent"):
+            accept(path + name, line_rate, header_rate)
+        accept(path + "tax_amount", line_tax, header_tax if only_line else 0.0)
 
 
 def ground_extraction(extraction: InvoiceExtraction, source_text: str) -> list[FieldGroundingResult]:
@@ -164,4 +219,5 @@ def ground_extraction(extraction: InvoiceExtraction, source_text: str) -> list[F
             grounded, match_type, score = outcome
             results.append(FieldGroundingResult(f"purchase_order_items[{idx}].{field_name}", value, grounded, match_type, score))
 
+    _accept_gst_sums(extraction, results)
     return results

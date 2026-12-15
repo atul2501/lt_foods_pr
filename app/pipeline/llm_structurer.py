@@ -2,13 +2,14 @@ import json
 
 from app.core.exceptions import LLMFormatError
 from app.logging_conf import get_logger
+from app.pipeline.india import is_india_document
 from app.schemas.invoice_schema import InvoiceExtraction
 from app.schemas.ollama_json_schema import get_invoice_json_schema
 from app.services.ollama_client import OllamaClient
 
 logger = get_logger(__name__)
 
-PROMPT_VERSION = "v9-billed-lines"
+PROMPT_VERSION = "v10-india-gst"
 
 # A literal worked example (the canonical sample of the SAP ZFTVIA contract V1, see
 # contract/ZFTVIA_OCR_API_CONTRACT_V1.json) rather than just the abstract JSON schema.
@@ -130,9 +131,67 @@ STRICT RULES - follow exactly, this data feeds financial accounting:
 """
 
 
-def build_prompt(source_text: str, email_context: str | None = None) -> str:
+# Added to the prompt for Indian documents only (is_india_document), so the prompt of every
+# other invoice stays exactly as it was. Values are made up.
+_INDIA_EXAMPLE_JSON = json.dumps(
+    {
+        "invoice_header": {
+            "vendor_gstin": "27ABCDE1234F1Z5",
+            "buyer_gstin": "27PQRSX6789K1Z2",
+            "ship_to_gstin": None,
+            "place_of_supply": "Maharashtra (27)",
+            "reverse_charge": False,
+            "cgst_amount": 900.00,
+            "sgst_amount": 900.00,
+            "igst_amount": None,
+            "cess_amount": None,
+            "tcs_amount": None,
+            "round_off": -0.40,
+            "irn": "<64 characters 0-9 a-f>",
+            "ack_no": "112610000000001",
+            "ack_date": "2026-09-18",
+            "vendor_ifsc": "HDFC0000001",
+        },
+        "line_items": [
+            {
+                "hsn_code": "39012000", "gst_rate": 18, "cgst_rate": 9, "cgst_amount": 900.00, "sgst_rate": 9,
+                "sgst_amount": 900.00, "igst_rate": None, "igst_amount": None, "cess_rate": None, "cess_amount": None,
+            }
+        ],
+        "tax_details": [
+            {"tax_type": "CGST", "tax_rate": 9, "tax_amount": 900.00, "taxable_amount": 10000.00, "hsn_code": "39012000"},
+            {"tax_type": "SGST", "tax_rate": 9, "tax_amount": 900.00, "taxable_amount": 10000.00, "hsn_code": "39012000"},
+        ],
+    },
+    indent=2,
+)
+
+INDIA_INSTRUCTIONS = f"""
+THIS IS AN INDIAN GST DOCUMENT. The keys below ALSO belong to the structure: add them to `invoice_header`, to every entry of `line_items` and to every entry of `tax_details`, next to all the keys of the worked example above. They are optional: `null` when not printed, never invented.
+{_INDIA_EXAMPLE_JSON}
+
+INDIA RULES - they take precedence over the rules above:
+I1. GSTINs are 15 characters. `vendor_gstin` = the supplier's who issues the invoice (give the same value as `vendor_tax_id`), `buyer_gstin` = the one of the customer who is billed, `ship_to_gstin` = the one printed inside the Ship To / Consignee / Shipping Address block, null if that block prints none (never copy another GSTIN there). Use the GSTIN OWNERS list below: a GSTIN belongs to the company named in the column above it - `vendor_gstin` must stand under `vendor_name` and `buyer_gstin` under `customer_name`. Never use a transporter's GSTIN, and never a PAN, as a GSTIN.
+I2. `place_of_supply`: the state printed as place of supply, as printed (name, abbreviation or code). If the label only heads an address ("Billed to - Place of Supply"), give the state of that address. Without a "Place of Supply" label it is null - never take it from an address or a state code.
+I3. "Central Tax" = CGST, "State Tax" = SGST, "Integrated Tax" = IGST. UTGST goes into `sgst_amount` / `sgst_rate`. `tax_amount` = CGST + SGST + IGST + cess, `tax_percent` = the combined GST rate (9 + 9 -> 18). TCS is NOT part of `tax_amount` and not a `tax_details` row - it goes into `tcs_amount`. `round_off` is the printed rounding difference, negative when it reduces the total. These sums are the only values you may calculate.
+I4. `subtotal` = the total taxable value. `amount` of a line = its taxable value AFTER discount, before GST. A discount shown below the goods (cash / trade discount) is not a line item: put it into `additional_fields`. Example: goods 1000.00, cash discount 50.00, taxable value 950.00 -> `amount` 950.00.
+I5. On a line fill the GST rates and amounts only as printed for that line; when the tax is printed only in the totals leave the line's GST fields null. `hsn_code` = the HSN or SAC code of the line, also when it is printed once above the table for all goods.
+I6. `reverse_charge`: true when the invoice says that tax is payable under reverse charge, or that GST is payable by the consignor / consignee / recipient / service receiver (usual on freight bills); false when it explicitly says No; otherwise null. When true and no GST is charged: `tax_amount` 0 and one `tax_details` entry with `tax_type` "REVERSE_CHARGE", `tax_amount` 0.
+I7. `tax_type` may be CGST, SGST, IGST, UTGST, CESS or REVERSE_CHARGE. Never combine CGST and SGST into one entry.
+I8. `irn`, `ack_no` and `ack_date` (ISO date; "IRN Date" counts as `ack_date`) may also be printed on an attached e-way bill. Copy the IRN completely. Still list IRN, HSN/SAC and E-Way Bill No in `additional_fields` as well.
+I9. `po_number` is only the buyer's purchase order. The supplier's own "Order No" / "Order Number" (a web shop or sales order) is not a PO: put it into `additional_fields`.
+I10. Amounts may use Indian digit grouping: 8,49,600.00 -> 849600.00. Dates are day/month/year. `quantity` is null when no quantity is printed (freight bills) - never repeat the amount there. A number in a column headed "Unit" or "Rate" that multiplied by the quantity gives the amount is the `unit_price`, not the `unit`.
+I11. Extract only the invoice. Attached e-way bills, weighbridge slips, lorry receipts and terms of sale are not separate invoices and add no line items.
+"""
+
+
+def build_prompt(source_text: str, email_context: str | None = None, layout_hints: str = "") -> str:
+    """layout_hints: india.layout_hints(), only used for Indian documents."""
     email_block = f"\n--- EMAIL (context only) START ---\n{email_context}\n--- EMAIL END ---\n" if email_context else ""
-    return f"{SYSTEM_INSTRUCTIONS}\n{email_block}\n--- INVOICE TEXT START ---\n{source_text}\n--- INVOICE TEXT END ---\n"
+    india_block = ""
+    if is_india_document(source_text):
+        india_block = f"{INDIA_INSTRUCTIONS}\n{layout_hints}\n" if layout_hints else INDIA_INSTRUCTIONS
+    return f"{SYSTEM_INSTRUCTIONS}{india_block}\n{email_block}\n--- INVOICE TEXT START ---\n{source_text}\n--- INVOICE TEXT END ---\n"
 
 
 def _build_correction_prompt(original_prompt: str, previous_raw: dict, error: Exception) -> str:
@@ -164,12 +223,13 @@ def _build_unparseable_retry_prompt(original_prompt: str, raw_text: str | None) 
 
 
 def structure_invoice(
-    source_text: str, *, email_context: str | None = None, client: OllamaClient | None = None, log=None
+    source_text: str, *, email_context: str | None = None, layout_hints: str = "",
+    client: OllamaClient | None = None, log=None
 ) -> InvoiceExtraction:
     log = log or logger
     client = client or OllamaClient()
-    schema = get_invoice_json_schema()
-    prompt = build_prompt(source_text, email_context)
+    schema = get_invoice_json_schema(india=is_india_document(source_text))
+    prompt = build_prompt(source_text, email_context, layout_hints)
 
     last_error: Exception | None = None
     last_raw: dict | None = None

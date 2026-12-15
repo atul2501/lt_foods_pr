@@ -15,7 +15,8 @@ WARNING_HEADER_FIELDS = ["customer_name", "vendor_country", "due_date", "company
 # Fields the LLM is allowed to infer from context (currency symbols, VAT-id prefix, document
 # title, sign of the total) rather than copy verbatim - exempted from strict grounding and
 # reported with a reduced confidence.
-INFERRED_FIELDS = {"company_code", "currency", "vendor_country", "document_type", "document_direction"}
+INFERRED_FIELDS = {"company_code", "currency", "vendor_country", "document_type", "document_direction",
+                   "reverse_charge"}
 
 # Always resolved inside SAP (account determination rules), never present on the PDF itself.
 SAP_MANAGED_LINE_FIELDS = ["gl_account", "cost_center", "profit_center"]

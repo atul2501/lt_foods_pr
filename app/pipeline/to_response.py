@@ -16,6 +16,20 @@ from app.email_ingest.references import (
     has_po_label,
 )
 from app.pipeline.grounding import FieldGroundingResult, parse_date
+from app.pipeline.india import (
+    GST_KINDS,
+    GSTIN_RE,
+    compact,
+    fill_header_amounts,
+    fill_line_gst,
+    gst_type,
+    normalize_gstin,
+    normalize_hsn,
+    normalize_irn,
+    resolve_state,
+    state_code_from_gstin,
+)
+from app.pipeline.qr import EInvoiceQr, qr_mismatches
 from app.schemas.envelope import (
     OUTPUT_DATE_FORMAT,
     Confidence,
@@ -52,7 +66,6 @@ _VAT_PREFIX_COUNTRIES = {
     "RO": "RO", "BG": "BG", "GR": "GR", "EL": "GR", "LT": "LT", "LV": "LV", "EE": "EE", "LU": "LU", "CY": "CY",
     "MT": "MT", "SI": "SI", "HR": "HR", "CH": "CH", "NO": "NO", "AE": "AE", "SG": "SG", "AU": "AU",
 }
-_GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 
 _NULL_TEXTS = {"", "null", "none", "n/a", "na", "-", "--", "nil", "not available", "not applicable"}
 
@@ -101,7 +114,7 @@ def normalize_country(country: str | None, tax_id: str | None) -> str | None:
             return names[c]
     if tax_id:
         t = re.sub(r"[\s\-.]", "", tax_id.upper())
-        if _GSTIN_RE.match(t):
+        if GSTIN_RE.match(t):
             return "IN"
         if t[:2] in _VAT_PREFIX_COUNTRIES and t[2:3].isdigit():
             return _VAT_PREFIX_COUNTRIES[t[:2]]
@@ -131,7 +144,9 @@ def normalize_direction(value: str | None) -> str | None:
 def normalize_tax_type(value: str | None) -> str:
     v = (value or "").strip().upper().replace(" ", "_")
     aliases = {"V.A.T.": "VAT", "VAT_20%": "VAT", "MWST": "VAT", "TVA": "VAT", "IVA": "VAT", "BTW": "VAT",
-               "GOODS_AND_SERVICES_TAX": "GST", "SALES": "SALES_TAX", "WITHHOLDING": "WHT", "TDS": "WHT"}
+               "GOODS_AND_SERVICES_TAX": "GST", "SALES": "SALES_TAX", "WITHHOLDING": "WHT", "TDS": "WHT",
+               "CENTRAL_TAX": "CGST", "STATE_TAX": "SGST", "INTEGRATED_TAX": "IGST", "COMPENSATION_CESS": "CESS",
+               "RCM": "REVERSE_CHARGE"}
     v = aliases.get(v, v)
     return v if v in TAX_TYPES else "OTHER"
 
@@ -189,7 +204,7 @@ def _confidence_from_grounding(
         if result is None:
             values[name] = None
             continue
-        if result.match_type in ("exact", "numeric", "date"):
+        if result.match_type in ("exact", "numeric", "date", "derived"):
             score = 1.0
         elif result.match_type == "fuzzy":
             score = max(0.5, min(1.0, result.score / 100.0))
@@ -205,6 +220,46 @@ def _confidence_from_grounding(
                 score = min(score, 0.5)
         values[name] = score
     return Confidence(**values)
+
+
+def _fill_india_header(header: dict, extraction_header, tax_details: list[TaxDetail], qr: EInvoiceQr | None) -> None:
+    """Normalises the India GST codes and adds the values derived from them. Leaves every key
+    null on an invoice without GST data."""
+    for name in ("vendor_gstin", "buyer_gstin", "ship_to_gstin", "vendor_ifsc"):
+        header[name] = normalize_gstin(header.get(name))
+    tax_id = normalize_gstin(header.get("vendor_tax_id"))
+    if header["vendor_gstin"] is None and tax_id and GSTIN_RE.match(tax_id):
+        header["vendor_gstin"] = tax_id
+    header["vendor_state_code"] = state_code_from_gstin(header["vendor_gstin"])
+    header["buyer_state_code"] = state_code_from_gstin(header["buyer_gstin"])
+    header["place_of_supply"], header["place_of_supply_name"] = resolve_state(header.get("place_of_supply"))
+
+    for name in (*(f"{k}_amount" for k in GST_KINDS), "tcs_amount"):
+        header[name] = _abs_or_none(header.get(name))
+    fill_header_amounts(header, tax_details)
+    header["gst_type"] = gst_type(header["cgst_amount"], header["sgst_amount"], header["igst_amount"])
+
+    header["irn"] = normalize_irn(header.get("irn"))
+    header["ack_date"] = _format_date(header.get("ack_date"))
+    if qr is not None:
+        header["qr_payload"] = qr.payload
+        if not qr_mismatches(extraction_header, qr):
+            header["irn"] = qr.irn      # the printed one may be misread by OCR
+    header["einvoice_applicable"] = True if header["irn"] or qr is not None else None
+
+
+def _keep_irn_hsn_in_additional_fields(fields: list[AdditionalField], irn: str | None, lines: list[dict]) -> None:
+    """Contract V1 tells SAP to read IRN and HSN/SAC from additional_fields, so they stay there
+    next to their own keys - the IRN as corrected from the QR code."""
+    if irn:
+        printed = [f for f in fields if re.fullmatch(r"irn(no|number)?", compact(f.field_name).lower())]
+        for field in printed:
+            field.field_value = irn
+        if not printed:
+            fields.append(AdditionalField(field_name="IRN", field_value=irn))
+    codes = list(dict.fromkeys(line["hsn_code"] for line in lines if line.get("hsn_code")))
+    if codes and not any(re.search(r"\b(hsn|sac)\b", f.field_name, re.IGNORECASE) for f in fields):
+        fields.append(AdditionalField(field_name="HSN/SAC", field_value=";".join(codes)))
 
 
 def build_result(result_id: str, pipeline_result: dict, filename: str | None, email: EmailInfo | None) -> InvoiceResult:
@@ -242,25 +297,31 @@ def build_result(result_id: str, pipeline_result: dict, filename: str | None, em
     for name in ("invoice_number", "vendor_name", "currency"):
         if header_data.get(name) is None:
             header_data[name] = ""
+    tax_details = [
+        TaxDetail(tax_type=normalize_tax_type(t.tax_type), tax_rate=t.tax_rate,
+                  tax_amount=_abs_or_none(t.tax_amount), taxable_amount=_abs_or_none(t.taxable_amount),
+                  hsn_code=normalize_hsn(_clean_text(t.hsn_code)))
+        for t in extraction.tax_details
+    ]
+    _fill_india_header(header_data, h, tax_details, pipeline_result.get("einvoice_qr"))
     header = InvoiceHeaderOut.model_validate(header_data)
 
-    line_items = []
+    lines: list[dict] = []
     for item in extraction.line_items:
         d = item.model_dump()
         d.update(
             {k: _clean_text(d.get(k)) for k in ("line_no", "description", "unit", "reference_code", "po_number", "po_item")},
             amount=_abs_or_none(d.get("amount")),
             gl_account=None, cost_center=None, profit_center=None,
+            hsn_code=normalize_hsn(_clean_text(d.get("hsn_code"))),
+            **{f"{k}_amount": _abs_or_none(d.get(f"{k}_amount")) for k in GST_KINDS},
         )
         if d["description"] is None:
             d["description"] = ""
-        line_items.append(LineItemOut.model_validate(d))
-
-    tax_details = [
-        TaxDetail(tax_type=normalize_tax_type(t.tax_type), tax_rate=t.tax_rate,
-                  tax_amount=_abs_or_none(t.tax_amount), taxable_amount=_abs_or_none(t.taxable_amount))
-        for t in extraction.tax_details
-    ]
+        lines.append(d)
+    fill_line_gst(lines, header_data, tax_details)
+    _keep_irn_hsn_in_additional_fields(additional_fields, header.irn, lines)
+    line_items = [LineItemOut.model_validate(d) for d in lines]
     po_items = [
         PurchaseOrderItem(po_number=p.po_number.strip(), po_item=_clean_text(p.po_item), invoice_line_no=str(p.invoice_line_no),
                           quantity=p.quantity, unit_price=p.unit_price, amount=_abs_or_none(p.amount))

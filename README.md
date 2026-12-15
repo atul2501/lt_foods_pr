@@ -113,11 +113,19 @@ The JSON this service returns is the **SAP contract** in [contract/ZFTVIA_OCR_AP
                       "po_number" (printed PO, else a 66… Reference), "SO_number" (a 40… Reference),
                       "BL_number" (printed Bill of Lading), "reference_number", "currency" (ISO-4217), "subtotal", "tax_amount", "tax_percent",
                       "total_amount", "document_type" (INVOICE|CREDIT_NOTE|DEBIT_NOTE|PROFORMA|STATEMENT|OTHER),
-                      "document_direction", "invoice_period_from", "invoice_period_to" },
+                      "document_direction", "invoice_period_from", "invoice_period_to",
+                      // India GST - null on every other invoice
+                      "vendor_gstin", "buyer_gstin", "ship_to_gstin", "vendor_state_code", "buyer_state_code",
+                      "place_of_supply" (state code), "place_of_supply_name", "gst_type" (INTRA|INTER), "reverse_charge",
+                      "cgst_amount", "sgst_amount", "igst_amount", "cess_amount", "tcs_amount", "round_off" (signed),
+                      "irn", "ack_no", "ack_date", "qr_payload", "einvoice_applicable", "vendor_ifsc" },
   "line_items": [ { "line_no", "description", "quantity", "unit", "unit_price", "amount", "tax_percent", "tax_amount",
-                    "reference_code", "po_number", "po_item", "gl_account": null, "cost_center": null, "profit_center": null } ],
+                    "reference_code", "po_number", "po_item", "gl_account": null, "cost_center": null, "profit_center": null,
+                    // India GST
+                    "hsn_code", "gst_rate", "cgst_rate", "cgst_amount", "sgst_rate", "sgst_amount",
+                    "igst_rate", "igst_amount", "cess_rate", "cess_amount" } ],
   "additional_fields": [ { "field_name", "field_value" } ],
-  "tax_details": [ { "tax_type", "tax_rate", "tax_amount", "taxable_amount" } ],
+  "tax_details": [ { "tax_type", "tax_rate", "tax_amount", "taxable_amount", "hsn_code" } ],
   "purchase_order_items": [ { "po_number", "po_item", "invoice_line_no", "quantity", "unit_price", "amount" } ],
   "confidence": { "invoice_number": 0.99, "invoice_date": …, "vendor_name": …, "vendor_tax_id": …, "po_number": …,
                   "SO_number": …, "total_amount": …, "subtotal": …, "tax_amount": …, "currency": …, "document_type": … },
@@ -134,6 +142,15 @@ numbers; amounts are positive (a credit note is `document_type = CREDIT_NOTE`); 
 field from the grounding check (1.0 = found verbatim, fuzzy/inferred lower, OCR pages scaled by
 the OCR confidence). `status = error` replaces the previous `failed` (old stored results are
 translated on read). `email` and `metadata` are extra information the contract allows.
+
+**India GST** (`app/pipeline/india.py`, `qr.py`): a document that prints a GSTIN or a
+GSTIN / CGST / SGST / IGST label gets extra prompt rules and a scan for the signed e-invoice QR
+code; the prompt and steps of every other invoice are unchanged. The QR's IRN replaces a misread
+printed one, and the flag `einvoice_qr_mismatch` (critical) reports a QR that doesn't match the
+printed invoice. Its signature is not verified. Reading the QR needs OpenCV's contrib modules
+(installed with PaddleOCR); check with
+`python -c "import cv2; print(hasattr(cv2, 'wechat_qrcode_WeChatQRCode'))"` - without them
+`qr_payload` is null and everything else works.
 
 ### Authentication
 

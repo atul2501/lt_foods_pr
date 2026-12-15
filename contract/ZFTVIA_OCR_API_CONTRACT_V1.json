@@ -2,7 +2,7 @@
   "contract": "ZFTVIA OCR Invoice API – final JSON contract for SAP Vendor Invoice Automation",
   "api_version": "1",
   "owner": "SAP ABAP team (ZFTVIA framework) / OCR application team",
-  "last_updated": "2026-10-02",
+  "last_updated": "2026-12-15",
   "_comment_transport": "Section 1 – HTTP transport. SAP calls the OCR API; the OCR application may also push finished PDFs to SAP (section 4).",
   "transport": {
     "base_url_dev": "http://172.16.10.36:8001",
@@ -61,14 +61,15 @@
     "document_direction": "VENDOR_TO_CUSTOMER (we pay) | CUSTOMER_TO_VENDOR (we issue) – helps to filter outgoing documents scanned by mistake",
     "line_items": "one entry per physical line on the invoice in printed order. amount = net line value (before tax). Freight / packing / discount lines are ordinary lines with a telling description.",
     "additional_fields": "every labelled value on the document that has no header field (Customer Order No, BL No, Container No, Vessel, Delivery Note, GRN, Vehicle Reg, HSN code, IRN, …). field_name = label as printed, field_value = value as printed. SAP matches names case-insensitively and configures the use per company.",
-    "tax_details": "one entry per tax type/rate (VAT 20, CGST 9 + SGST 9, IGST 18, reverse charge 0). Mandatory for India; recommended elsewhere.",
+    "tax_details": "one entry per tax type/rate (VAT 20, CGST 9 + SGST 9, IGST 18, reverse charge 0). Mandatory for India; recommended elsewhere. tax_type REVERSE_CHARGE (tax_amount 0) marks tax payable by the recipient.",
     "purchase_order_items": "only when the document prints PO number + PO item per line (or a PO/line table). Otherwise an empty array [].",
     "confidence": "0.0 – 1.0 per header field (1.0 = certain). SAP routes a document to manual review when any mandatory field is below the configured threshold (default 0.80) or status = needs_review.",
     "multi_invoice_pdf": "if one PDF contains several invoices (e.g. Arohan I2502786 – 3 invoices) return the FIRST invoice in this document, set document_count_estimate = 3 and add additional_fields {\"field_name\":\"Additional invoices in file\",\"field_value\":\"I2502787;I2502788\"}. A split into separate PDFs by the OCR application is preferred.",
     "page_count": "pages of the PDF processed",
     "gl_account_cost_center_profit_center": "always null – SAP determines account assignment itself (fields kept only for backward compatibility)",
     "vendor_bank_data": "may be filled but SAP never updates vendor master from it; used only for an informational compare in the worklist",
-    "error_status": "status = error must come with \"error\": \"<text>\" and may leave invoice_header / line_items null"
+    "error_status": "status = error must come with \"error\": \"<text>\" and may leave invoice_header / line_items null",
+    "india_gst": "Keys classified 'O (India)' are filled on Indian GST invoices and null on all others. IRN and HSN/SAC are also still listed in additional_fields. Line CGST/SGST/IGST values are filled only when printed per line or when the invoice has a single line. metadata.flags: einvoice_qr_mismatch = the QR code belongs to / states something else than the printed invoice; gstin_party_mismatch = vendor and buyer GSTIN look swapped."
   },
   "_comment_mandatory": "Section 3 – field classification. M = mandatory (key must exist; value may be null only when it is truly not on the document, SAP then routes to review), S = should have, O = optional.",
   "field_classification": {
@@ -108,7 +109,28 @@
       "document_type": "M",
       "document_direction": "S",
       "invoice_period_from": "O",
-      "invoice_period_to": "O"
+      "invoice_period_to": "O",
+      "vendor_gstin": "O (India) supplier GSTIN, 15 characters; same value as vendor_tax_id",
+      "buyer_gstin": "O (India) GSTIN of the billed party",
+      "ship_to_gstin": "O (India) GSTIN printed in the ship-to / consignee block",
+      "vendor_state_code": "O (India) 2-digit GST state code, from vendor_gstin",
+      "buyer_state_code": "O (India) 2-digit GST state code, from buyer_gstin",
+      "place_of_supply": "O (India) 2-digit GST state code of the printed place of supply",
+      "place_of_supply_name": "O (India) state name of place_of_supply",
+      "gst_type": "O (India) INTRA (CGST + SGST/UTGST charged) | INTER (IGST charged) | null = SAP derives it from the state codes",
+      "reverse_charge": "O (India) true | false | null = not stated on the invoice",
+      "cgst_amount": "O (India)",
+      "sgst_amount": "O (India) SGST or UTGST",
+      "igst_amount": "O (India)",
+      "cess_amount": "O (India)",
+      "tcs_amount": "O (India) not part of tax_amount; total_amount = subtotal + tax_amount + tcs_amount + round_off",
+      "round_off": "O (India) signed - the only amount that may be negative",
+      "irn": "O (India) e-invoice reference number, 64 hex characters",
+      "ack_no": "O (India) IRP acknowledgement number",
+      "ack_date": "O (India) IRP acknowledgement date, ISO",
+      "qr_payload": "O (India) full signed text of the e-invoice QR code; the signature is not verified",
+      "einvoice_applicable": "O (India) true when the invoice carries an IRN or an e-invoice QR code, else null",
+      "vendor_ifsc": "O (India) IFSC of the vendor's bank"
     },
     "line_items[]": {
       "line_no": "M",
@@ -124,7 +146,17 @@
       "po_item": "O",
       "gl_account": "null",
       "cost_center": "null",
-      "profit_center": "null"
+      "profit_center": "null",
+      "hsn_code": "O (India) HSN / SAC",
+      "gst_rate": "O (India) CGST + SGST rate, or IGST rate",
+      "cgst_rate": "O (India)",
+      "cgst_amount": "O (India)",
+      "sgst_rate": "O (India)",
+      "sgst_amount": "O (India)",
+      "igst_rate": "O (India)",
+      "igst_amount": "O (India)",
+      "cess_rate": "O (India)",
+      "cess_amount": "O (India)"
     },
     "additional_fields[]": {
       "field_name": "M",
@@ -134,7 +166,8 @@
       "tax_type": "M",
       "tax_rate": "M",
       "tax_amount": "M",
-      "taxable_amount": "S"
+      "taxable_amount": "S",
+      "hsn_code": "O (India) HSN / SAC of this tax line"
     },
     "purchase_order_items[]": {
       "po_number": "M",
@@ -394,7 +427,14 @@
         "field_name": "Additional invoices in file",
         "field_value": "I2502787;I2502788"
       }
-    ]
+    ],
+    "vendor_gstin": "07AAACA1234A1Z5",
+    "vendor_state_code": "07",
+    "gst_type": "INTRA",
+    "cgst_amount": 1955.79,
+    "sgst_amount": 1955.79,
+    "igst_amount": null,
+    "einvoice_applicable": true
   },
   "sample_error_response": {
     "id": "9b1d…",

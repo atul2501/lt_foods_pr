@@ -30,3 +30,16 @@ Nothing changed in triage / OCR (PaddleOCR) / text extraction / Ollama client / 
 | `line_items` (2026-10-12) | Only the billed lines (the summary / billing table that adds up to the subtotal) - a breakdown of the same totals on later pages (CHEP "PRODUCT PRICES": In / Hire / Out / Transport per product) is no longer listed. New critical flag `line_total_mismatch` (→ needs_review) when sum(`line_items.amount`) ≠ `subtotal`. Prompt `v9-billed-lines`. |
 | Email ingestion | Carrier invoice titles "IMPORT INVOICE" / "DEMURRAGE INVOICE" / "DETENTION INVOICE" / "FREIGHT INVOICE" / "SHIPPING INVOICE" count as invoices. Letter-spaced titles ("C R E D I T   N O T E", "I N V O I C E") are read, and "CREDIT NOTE NO.: …" / "DEBIT NOTE NO.: …" count as a title. An invoice title on a customs declaration (MRN), CHED or insurance-certificate page is ignored. |
 | Email ingestion | Only PDFs classified as invoices (first 4 pages) are extracted – `EMAIL_INVOICES_ONLY`, `INVOICE_DETECT_PAGES`; `MAX_PAGES_TO_PROCESS` 6 → 4. Only invoices whose customer starts with LT / L.T. (LT Foods) get a JSON – `EMAIL_CUSTOMER_PREFIX`. |
+
+# Additions (2026-12-15) – India GST / e-invoice, extra optional keys (`api_version` stays 1)
+
+| Area | Change |
+|---|---|
+| `invoice_header` | + 21 keys: `vendor_gstin`, `buyer_gstin`, `ship_to_gstin`, `vendor_state_code`, `buyer_state_code`, `place_of_supply`, `place_of_supply_name`, `gst_type`, `reverse_charge`, `cgst_amount`, `sgst_amount`, `igst_amount`, `cess_amount`, `tcs_amount`, `round_off`, `irn`, `ack_no`, `ack_date`, `qr_payload`, `einvoice_applicable`, `vendor_ifsc`. Null on non-Indian invoices. |
+| `line_items` | + `hsn_code`, `gst_rate` and `cgst` / `sgst` / `igst` / `cess` `_rate` + `_amount`. On Indian invoices `amount` is the taxable value after discount. |
+| `tax_details` | + `hsn_code`; new `tax_type` `REVERSE_CHARGE`. |
+| `additional_fields` | IRN and HSN/SAC stay here as well, as contract V1 describes. |
+| Checks | Total = subtotal + tax + TCS + round-off. New flags `einvoice_qr_mismatch` and `gstin_party_mismatch` (critical), `gstin_format`, `irn_format`, `unknown_state` (warning). |
+| PO | "P.O. <place>" and "PO Box" in an address no longer count as a printed PO label. |
+| Email ingestion | "Tax Invoice No: …", "Tax Invoice/Bill of Supply/Cash Memo" and "Bill of Supply" count as invoice titles. |
+| Prompt | `v10-india-gst`: the India rules are added for Indian documents only, all other prompts are unchanged. |

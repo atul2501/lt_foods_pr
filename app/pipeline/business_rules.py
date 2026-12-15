@@ -5,7 +5,9 @@ import re
 from app.config import settings
 from app.core.constants import CRITICAL_HEADER_STRING_FIELDS, WARNING_HEADER_FIELDS
 from app.pipeline.grounding import parse_date
-from app.pipeline.to_response import normalize_country, normalize_document_type
+from app.pipeline.india import GSTIN_RE, IRN_RE, normalize_gstin, normalize_irn, resolve_state, swapped_gstins
+from app.pipeline.qr import EInvoiceQr, qr_mismatches
+from app.pipeline.to_response import normalize_country, normalize_document_type, normalize_tax_type
 from app.schemas.invoice_schema import InvoiceExtraction
 
 _ISO_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
@@ -61,7 +63,9 @@ def check_contract_values(extraction: InvoiceExtraction) -> list[RuleViolation]:
         violations.append(RuleViolation("invoice_header.po_number", "po_number_format", "warning", header.po_number))
 
     if extraction.tax_details:
-        tax_sum = sum(t.tax_amount or 0.0 for t in extraction.tax_details)
+        # Tax under reverse charge is paid by us, it is not part of the invoice's tax_amount.
+        tax_sum = sum(t.tax_amount or 0.0 for t in extraction.tax_details
+                      if normalize_tax_type(t.tax_type) != "REVERSE_CHARGE")
         tolerance = max(settings.arithmetic_tolerance_abs, abs(header.tax_amount) * settings.arithmetic_tolerance_rel)
         if abs(tax_sum - header.tax_amount) > tolerance:
             violations.append(
@@ -79,7 +83,8 @@ def check_contract_values(extraction: InvoiceExtraction) -> list[RuleViolation]:
 
 def check_arithmetic(extraction: InvoiceExtraction) -> list[RuleViolation]:
     header = extraction.invoice_header
-    expected_total = header.subtotal + header.tax_amount
+    tcs, round_off = header.tcs_amount or 0.0, header.round_off or 0.0     # India only
+    expected_total = header.subtotal + header.tax_amount + tcs + round_off
     tolerance = max(
         settings.arithmetic_tolerance_abs,
         abs(header.total_amount) * settings.arithmetic_tolerance_rel,
@@ -92,7 +97,8 @@ def check_arithmetic(extraction: InvoiceExtraction) -> list[RuleViolation]:
                 "warning",
                 detail=(
                     f"subtotal({header.subtotal}) + tax_amount({header.tax_amount}) "
-                    f"!= total_amount({header.total_amount})"
+                    + (f"+ tcs_amount({tcs}) " if tcs else "") + (f"+ round_off({round_off}) " if round_off else "")
+                    + f"!= total_amount({header.total_amount})"
                 ),
             )
         ]
@@ -135,11 +141,42 @@ def check_line_total(extraction: InvoiceExtraction) -> list[RuleViolation]:
     return []
 
 
-def run_business_rules(extraction: InvoiceExtraction) -> list[RuleViolation]:
+def check_india_values(extraction: InvoiceExtraction, einvoice_qr: EInvoiceQr | None,
+                       blocks: list[tuple[str, list[str]]]) -> list[RuleViolation]:
+    """Formats of the India GST codes, and the printed invoice against its signed e-invoice QR
+    code (a QR copied from another invoice, or a misread number / amount). blocks: where each
+    GSTIN is printed (india.gstin_blocks), to catch the vendor's and the buyer's swapped."""
+    violations: list[RuleViolation] = []
+    header = extraction.invoice_header
+    for name in ("vendor_gstin", "buyer_gstin", "ship_to_gstin"):
+        value = normalize_gstin(getattr(header, name))
+        if value and not GSTIN_RE.match(value):
+            violations.append(RuleViolation(f"invoice_header.{name}", "gstin_format", "warning", value))
+    swapped = swapped_gstins(header, blocks)
+    if swapped:
+        violations.append(
+            RuleViolation("invoice_header.vendor_tax_id", "gstin_party_mismatch", "critical", "; ".join(swapped)))
+    irn = normalize_irn(header.irn)
+    if irn and not IRN_RE.match(irn) and einvoice_qr is None:      # with a QR its IRN is used
+        violations.append(RuleViolation("invoice_header.irn", "irn_format", "warning", irn))
+    if header.place_of_supply and resolve_state(header.place_of_supply)[0] is None:
+        violations.append(
+            RuleViolation("invoice_header.place_of_supply", "unknown_state", "warning", header.place_of_supply))
+    if einvoice_qr is not None:
+        mismatches = qr_mismatches(header, einvoice_qr)
+        if mismatches:
+            violations.append(
+                RuleViolation("invoice_header.qr_payload", "einvoice_qr_mismatch", "critical", "; ".join(mismatches)))
+    return violations
+
+
+def run_business_rules(extraction: InvoiceExtraction, einvoice_qr: EInvoiceQr | None = None,
+                       gstin_blocks: list[tuple[str, list[str]]] | None = None) -> list[RuleViolation]:
     return [
         *check_mandatory_fields(extraction),
         *check_contract_values(extraction),
         *check_arithmetic(extraction),
         *check_line_items(extraction),
         *check_line_total(extraction),
+        *check_india_values(extraction, einvoice_qr, gstin_blocks or []),
     ]
