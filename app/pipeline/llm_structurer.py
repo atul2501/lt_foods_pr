@@ -9,7 +9,7 @@ from app.services.ollama_client import OllamaClient
 
 logger = get_logger(__name__)
 
-PROMPT_VERSION = "v10-india-gst"
+PROMPT_VERSION = "v11-page-image"
 
 # A literal worked example (the canonical sample of the SAP ZFTVIA contract V1, see
 # contract/ZFTVIA_OCR_API_CONTRACT_V1.json) rather than just the abstract JSON schema.
@@ -185,13 +185,40 @@ I11. Extract only the invoice. Attached e-way bills, weighbridge slips, lorry re
 """
 
 
-def build_prompt(source_text: str, email_context: str | None = None, layout_hints: str = "") -> str:
-    """layout_hints: india.layout_hints(), only used for Indian documents."""
+# Added after the invoice text only when a page was also read from its image (vision.py), so
+# the prompt of every other document stays exactly as it was.
+PAGE_IMAGE_INSTRUCTIONS = (
+    "The INVOICE TEXT above comes from OCR, which misreads handwriting. The scanned page(s) were "
+    "therefore also read directly from the page image - that transcription follows. Take handwritten "
+    "values (descriptions, quantities, amounts, dates, numbers, names) from this transcription, and "
+    "printed values from either. All rules above still apply: only use values that appear in the "
+    "INVOICE TEXT or in this transcription.\n"
+    "On a printed form filled in by hand (cash memo, receipt, bill book), the document's own values are "
+    "the handwritten ones: `invoice_date` is the date written next to the form's Date field - never a date "
+    "printed inside the shop's licence or registration line (e.g. \"Drug Lic. No. ... Date 1-7-2015\" is "
+    "the licence date). Dates are day/month/year; a two-digit year such as 26 means 2026 "
+    "(3/12/26 -> 2026-12-03). A licence or registration number (drug licence, FSSAI, shop act) is not a "
+    "`vendor_tax_id`: use \"\" when no VAT / GST number is printed."
+)
+
+
+def build_prompt(
+    source_text: str, email_context: str | None = None, layout_hints: str = "", page_image_text: str = ""
+) -> str:
+    """layout_hints: india.layout_hints(), only used for Indian documents.
+    page_image_text: vision.transcription_block() of the pages read from their image."""
     email_block = f"\n--- EMAIL (context only) START ---\n{email_context}\n--- EMAIL END ---\n" if email_context else ""
     india_block = ""
     if is_india_document(source_text):
         india_block = f"{INDIA_INSTRUCTIONS}\n{layout_hints}\n" if layout_hints else INDIA_INSTRUCTIONS
-    return f"{SYSTEM_INSTRUCTIONS}{india_block}\n{email_block}\n--- INVOICE TEXT START ---\n{source_text}\n--- INVOICE TEXT END ---\n"
+    image_block = (
+        f"\n--- PAGE IMAGE TRANSCRIPTION START ---\n{PAGE_IMAGE_INSTRUCTIONS}\n\n{page_image_text}\n"
+        "--- PAGE IMAGE TRANSCRIPTION END ---\n"
+    ) if page_image_text else ""
+    return (
+        f"{SYSTEM_INSTRUCTIONS}{india_block}\n{email_block}\n--- INVOICE TEXT START ---\n{source_text}\n"
+        f"--- INVOICE TEXT END ---\n{image_block}"
+    )
 
 
 def _build_correction_prompt(original_prompt: str, previous_raw: dict, error: Exception) -> str:
@@ -223,13 +250,13 @@ def _build_unparseable_retry_prompt(original_prompt: str, raw_text: str | None) 
 
 
 def structure_invoice(
-    source_text: str, *, email_context: str | None = None, layout_hints: str = "",
+    source_text: str, *, email_context: str | None = None, layout_hints: str = "", page_image_text: str = "",
     client: OllamaClient | None = None, log=None
 ) -> InvoiceExtraction:
     log = log or logger
     client = client or OllamaClient()
     schema = get_invoice_json_schema(india=is_india_document(source_text))
-    prompt = build_prompt(source_text, email_context, layout_hints)
+    prompt = build_prompt(source_text, email_context, layout_hints, page_image_text)
 
     last_error: Exception | None = None
     last_raw: dict | None = None

@@ -88,6 +88,13 @@ def _check_date_field(value: str, source_text_normalized: str) -> tuple[bool, st
     for candidate in candidates:
         if candidate.lower() in source_text_normalized:
             return True, "date", 100.0
+    # Day and month without leading zeros, as written by hand or printed on Indian forms
+    # ("3/12/26", "1-7-2015"). Matched as whole numbers, so 3/12/26 is not found in 13/12/26.
+    for separator in "/-.":
+        for year in (str(parsed.year), parsed.strftime("%y")):
+            unpadded = f"{parsed.day}{separator}{parsed.month}{separator}{year}"
+            if re.search(rf"(?<!\d){re.escape(unpadded)}(?!\d)", source_text_normalized):
+                return True, "date", 100.0
     return False, "ungrounded", 0.0
 
 

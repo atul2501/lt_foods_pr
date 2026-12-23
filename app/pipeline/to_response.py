@@ -204,6 +204,9 @@ def _confidence_from_grounding(
         if result is None:
             values[name] = None
             continue
+        if result.match_type == "manual":   # a person checked it (manual_corrections.py)
+            values[name] = 1.0
+            continue
         if result.match_type in ("exact", "numeric", "date", "derived"):
             score = 1.0
         elif result.match_type == "fuzzy":

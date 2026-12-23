@@ -152,6 +152,24 @@ printed invoice. Its signature is not verified. Reading the QR needs OpenCV's co
 `python -c "import cv2; print(hasattr(cv2, 'wechat_qrcode_WeChatQRCode'))"` - without them
 `qr_payload` is null and everything else works.
 
+**Handwriting** (`app/pipeline/vision.py`): PaddleOCR reads printed text but misreads handwriting
+(a handwritten cash memo's "Sinarest 135.88" comes out as "Sioaroest 135"). When at least
+`VISION_LOW_CONFIDENCE_SHARE` (15 %) of a scanned page's OCR lines are below `OCR_MIN_CONFIDENCE`,
+the page image is also transcribed by `OLLAMA_MODEL` (it must accept images, as gemma4 does). The
+transcription goes into the prompt after the invoice text and into the text grounding checks
+against. Printed documents don't qualify, so their prompt and steps are unchanged. A result that
+used it is always `needs_review` with the flag `read_from_page_image`; a failed transcription
+leaves the page to its OCR text and adds `page_image_transcription_failed`. One extra model call
+(~4 s) per such page. `VISION_TRANSCRIBE=off|auto|always`.
+
+**Manual corrections** (`manual_corrections.json`, `app/pipeline/manual_corrections.py`): header
+values a person has checked on a known document that extraction can't read. Each entry has a
+`match` (extracted header values and/or `pdf_sha256`, all must match) and a `set` (the values to
+use). The corrected value gets grounding match `manual`, confidence 1.0 and the info flag
+`manual_correction` with the old value, new value and note. The file is read on every run, so an
+edit needs no restart. Example: the Ramdev Medical cash memo 2469, whose decorative printed "2"
+is read as "469".
+
 ### Authentication
 
 Any one of (set in `.env`):

@@ -7,16 +7,18 @@ from datetime import datetime, timezone
 from app.config import settings
 from app.core.exceptions import NoUsableTextError, OcrTimeoutError
 from app.logging_conf import get_logger
-from app.pipeline.business_rules import run_business_rules
+from app.pipeline.business_rules import RuleViolation, run_business_rules
 from app.pipeline.grounding import ground_extraction
 from app.pipeline.india import correct_extraction, gstin_blocks, is_india_document, layout_hints
 from app.pipeline.llm_structurer import PROMPT_VERSION, structure_invoice
+from app.pipeline.manual_corrections import apply_corrections
 from app.pipeline.normalize import normalize_document
 from app.pipeline.ocr import get_ocr_engine
 from app.pipeline.qr import read_einvoice_qr
 from app.pipeline.status import assign_status
 from app.pipeline.text_extract import ExtractedLine, extract_digital_page_text, render_page_image
 from app.pipeline.triage import triage_pdf
+from app.pipeline.vision import needs_transcription, transcribe_page, transcription_block
 
 logger = get_logger(__name__)
 
@@ -94,6 +96,36 @@ def _ms_since(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
 
+def _read_pages_from_image(
+    pdf_bytes: bytes, ocr_lines: dict[int, list[ExtractedLine]], log
+) -> tuple[dict[int, str], list[int]]:
+    """Transcribes, from the page image, every scanned page needs_transcription() picks (all
+    at once). Returns ({page: text}, [pages whose transcription failed]). A failure is not
+    fatal: that page is extracted from its OCR text alone, and flagged."""
+    pages = [page for page, lines in sorted(ocr_lines.items()) if needs_transcription(lines)]
+    if not pages:
+        return {}, []
+    started = time.monotonic()
+    texts: dict[int, str] = {}
+    failed: list[int] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(pages), thread_name_prefix="page-image") as pool:
+        futures = {page: pool.submit(transcribe_page, pdf_bytes, page) for page in pages}
+        for page, future in futures.items():
+            try:
+                texts[page] = future.result()
+            except Exception as exc:  # noqa: BLE001 - the page still has its OCR text
+                failed.append(page)
+                log.warning("page_image_transcription_failed", page=page, error=str(exc))
+    log.info(
+        "page_image_transcription_complete",
+        pages=pages,
+        failed=failed,
+        chars=sum(len(text) for text in texts.values()),
+        duration_ms=_ms_since(started),
+    )
+    return texts, failed
+
+
 def run_pipeline(
     pdf_bytes: bytes, job_id: str, sap_reference: str | None = None, email_context: str | None = None
 ) -> dict:
@@ -151,8 +183,10 @@ def run_pipeline(
             page_sources[page.page_number] = "ocr"
             ocr_futures[page.page_number] = _submit_ocr_page(pdf_bytes, page.page_number)
 
+    ocr_lines: dict[int, list[ExtractedLine]] = {}
     for page_number, future in ocr_futures.items():
         lines = _await_ocr_page(future, page_number)
+        ocr_lines[page_number] = lines
         all_lines.extend(lines)
         log.debug("page_extracted", page=page_number, source="ocr", line_count=len(lines))
 
@@ -160,6 +194,10 @@ def run_pipeline(
         log.error("extraction_failed", reason="no_text_on_any_page")
         raise NoUsableTextError("no text extracted from any page (digital or OCR)")
     log.info("extraction_complete", total_lines=len(all_lines), duration_ms=_ms_since(stage_started))
+
+    # --- Stage 2b: handwriting - scanned pages OCR was unsure of, read from their image ---
+    page_transcriptions, transcription_failed = _read_pages_from_image(pdf_bytes, ocr_lines, log)
+    page_image_text = transcription_block(page_transcriptions)
 
     # --- Stage 3: normalize into a single source_text ---
     stage_started = time.monotonic()
@@ -185,10 +223,11 @@ def run_pipeline(
         model=settings.ollama_model,
         prompt_chars=len(normalized.source_text),
         email_context_chars=len(email_context or ""),
+        page_image_chars=len(page_image_text),
     )
     extraction = structure_invoice(
         normalized.source_text, email_context=email_context,
-        layout_hints=layout_hints(normalized.lines) if india else "", log=log)
+        layout_hints=layout_hints(normalized.lines) if india else "", page_image_text=page_image_text, log=log)
     if india:
         correct_extraction(extraction, normalized.source_text)
     log.info(
@@ -199,7 +238,9 @@ def run_pipeline(
 
     # --- Stage 5: grounding (anti-hallucination check) ---
     stage_started = time.monotonic()
-    grounding_text = f"{normalized.source_text}\n{email_context}" if email_context else normalized.source_text
+    # A value is grounded when it is in the OCR/digital text, the covering email or the
+    # page-image transcription - what the LLM was given, nothing else.
+    grounding_text = "\n".join(text for text in (normalized.source_text, email_context, page_image_text) if text)
     grounding_results = ground_extraction(extraction, grounding_text)
     grounded_count = sum(1 for r in grounding_results if r.grounded)
     log.info(
@@ -209,6 +250,10 @@ def run_pipeline(
         ungrounded=len(grounding_results) - grounded_count,
         duration_ms=_ms_since(stage_started),
     )
+
+    # --- Stage 5b: values a person checked on a known document (manual_corrections.json) ---
+    pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    correction_flags = apply_corrections(extraction, pdf_sha256, grounding_results, log=log)
 
     # --- Stage 6: business rules ---
     stage_started = time.monotonic()
@@ -220,6 +265,15 @@ def run_pipeline(
         warning=sum(1 for v in rule_violations if v.severity == "warning"),
         duration_ms=_ms_since(stage_started),
     )
+    # Handwriting can't be checked against a second, independent reading the way printed OCR
+    # text is checked against the LLM - a person should look at values read from the image.
+    if page_transcriptions:
+        rule_violations.append(RuleViolation(
+            "_document", "read_from_page_image", "warning", f"pages={[p + 1 for p in sorted(page_transcriptions)]}"))
+    if transcription_failed:
+        rule_violations.append(RuleViolation(
+            "_document", "page_image_transcription_failed", "warning", f"pages={[p + 1 for p in transcription_failed]}"))
+    rule_violations.extend(correction_flags)
 
     # --- Stage 7: status assignment ---
     status_result = assign_status(grounding_results, rule_violations, normalized)
@@ -248,7 +302,7 @@ def run_pipeline(
         "source_text": normalized.source_text,   # to_response reads PO / BL labels from it
         "einvoice_qr": einvoice_qr,
         "source_text_hash": source_text_hash,
-        "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+        "pdf_sha256": pdf_sha256,
         "sap_reference": sap_reference,
         "processing_time_ms": processing_time_ms,
         "completed_at": datetime.now(timezone.utc),

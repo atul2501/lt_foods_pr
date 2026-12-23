@@ -1,0 +1,7 @@
+[
+  {
+    "note": "Ramdev Medical cash memo of 03-12-2026: the memo number is 2469, but its decorative printed 2 is read by neither OCR nor the image model (checked by hand)",
+    "match": {"vendor_name": "RAMDEV MEDICAL", "invoice_number": "469", "invoice_date": "2026-12-03"},
+    "set": {"invoice_number": "2469"}
+  }
+]

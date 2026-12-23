@@ -72,6 +72,19 @@ class Settings(BaseSettings):
     # Invoices are expected to be at most 4 pages; only the first N pages of any PDF are
     # read (triage, text extraction, OCR). Later pages are ignored.
     max_pages_to_process: int = 4
+    # Handwriting (cash memos, handwritten amounts): PaddleOCR reads printed text well but
+    # misreads handwriting, while staying fairly sure of itself on the printed lines around it.
+    # A scanned page whose OCR lines are unsure often enough is therefore also read from its
+    # image by the Ollama model (it must accept images, e.g. gemma4), and that transcription
+    # is given to the LLM and to the grounding check next to the OCR text.
+    # off = never, auto = only such pages, always = every scanned page.
+    vision_transcribe: str = "auto"
+    # auto: a scanned page qualifies when at least this share of its OCR lines is below
+    # ocr_min_confidence (a handwritten cash memo: ~20 %; a clean printed scan: a few %).
+    vision_low_confidence_share: float = 0.15
+    # Header values a person has checked on known documents that extraction can't read (see
+    # app/pipeline/manual_corrections.py). Relative paths are from the project root; "" = none.
+    manual_corrections_file: str = "manual_corrections.json"
     # Email ingestion: only PDFs classified as invoices are extracted (an email often carries
     # packing lists, BLs, certificates too). A PDF is classified from its first
     # invoice_detect_pages pages. email_invoices_only=false extracts every PDF.

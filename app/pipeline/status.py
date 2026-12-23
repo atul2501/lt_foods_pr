@@ -52,7 +52,7 @@ def assign_status(
         )
         if violation.severity == "critical":
             has_critical = True
-        else:
+        elif violation.severity != "info":   # info (e.g. manual_correction) is only reported
             has_warning = True
 
     for result in grounding_results:

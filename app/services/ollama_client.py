@@ -1,3 +1,4 @@
+import base64
 import itertools
 import json
 import time
@@ -33,11 +34,48 @@ class OllamaClient:
         return next(self._host_cycle)
 
     def generate_structured(self, prompt: str, json_schema: dict, *, temperature: float = 0.0) -> dict:
+        host, body = self._generate(prompt, temperature=temperature, json_schema=json_schema)
+        raw = body.get("response") or ""
+        thinking = body.get("thinking") or ""
+
+        # Cloud backends don't always honour `format`: the JSON can arrive wrapped in a
+        # ```json fence, with leading prose, or (thinking models) only in `thinking`.
+        for candidate in (raw, thinking):
+            parsed = _parse_json_object(candidate)
+            if parsed is not None:
+                return parsed
+
+        logger.error(
+            "ollama_response_not_json",
+            host=host,
+            model=self.model,
+            done_reason=body.get("done_reason"),
+            response_head=raw[:300],
+            response_tail=raw[-300:] if len(raw) > 300 else None,
+            thinking_head=thinking[:300] or None,
+        )
+        reason = "empty response" if not raw.strip() else f"unparseable response ({len(raw)} chars)"
+        raise LLMFormatError(
+            f"Ollama did not return valid JSON: {reason}, done_reason={body.get('done_reason')}",
+            raw_text=raw,
+        )
+
+    def generate_text(self, prompt: str, *, images: list[bytes] | None = None, temperature: float = 0.0) -> str:
+        """Free-text answer, optionally about images (PNG/JPEG bytes) - the model must
+        accept images for that (e.g. gemma4)."""
+        _, body = self._generate(prompt, temperature=temperature, images=images)
+        return body.get("response") or ""
+
+    def _generate(
+        self, prompt: str, *, temperature: float, json_schema: dict | None = None,
+        images: list[bytes] | None = None,
+    ) -> tuple[str, dict]:
+        """One /api/generate call; returns (host, response body). Raises LLMFormatError when
+        the request fails."""
         host = self._next_host()
         payload = {
             "model": self.model,
             "prompt": prompt,
-            "format": json_schema,
             "stream": False,
             "options": {
                 "temperature": temperature,
@@ -46,6 +84,10 @@ class OllamaClient:
                 "num_ctx": settings.ollama_num_ctx,
             },
         }
+        if json_schema is not None:
+            payload["format"] = json_schema
+        if images:
+            payload["images"] = [base64.b64encode(image).decode("ascii") for image in images]
 
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
 
@@ -54,6 +96,7 @@ class OllamaClient:
             host=host,
             model=self.model,
             prompt_chars=len(prompt),
+            images=len(images or []),
             num_ctx=settings.ollama_num_ctx,
             authenticated=bool(self._api_key),
         )
@@ -96,28 +139,7 @@ class OllamaClient:
         OLLAMA_REQUESTS.labels(outcome="success").inc()
         if eval_count:
             OLLAMA_EVAL_TOKENS.inc(eval_count)
-
-        # Cloud backends don't always honour `format`: the JSON can arrive wrapped in a
-        # ```json fence, with leading prose, or (thinking models) only in `thinking`.
-        for candidate in (raw, thinking):
-            parsed = _parse_json_object(candidate)
-            if parsed is not None:
-                return parsed
-
-        logger.error(
-            "ollama_response_not_json",
-            host=host,
-            model=self.model,
-            done_reason=body.get("done_reason"),
-            response_head=raw[:300],
-            response_tail=raw[-300:] if len(raw) > 300 else None,
-            thinking_head=thinking[:300] or None,
-        )
-        reason = "empty response" if not raw.strip() else f"unparseable response ({len(raw)} chars)"
-        raise LLMFormatError(
-            f"Ollama did not return valid JSON: {reason}, done_reason={body.get('done_reason')}",
-            raw_text=raw,
-        )
+        return host, body
 
 
 def _parse_json_object(text: str) -> dict | None:
